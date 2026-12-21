@@ -150,6 +150,11 @@
 			<long>Animate skydome when rotating cube</long>
 			<default>false</default>
 		    </option>
+		    <option name="skydome_galaxy" type="bool">
+			<short>Procedural Galaxy</short>
+			<long>Render an animated procedural galaxy instead of the skydome image</long>
+			<default>false</default>
+		    </option>
 		    <option name="skydome_gradient_start_color" type="color">
 			<short>Skydome Gradient Start Color</short>
 			<long>Color to use for the top color-stop of the skydome-fallback gradient</long>

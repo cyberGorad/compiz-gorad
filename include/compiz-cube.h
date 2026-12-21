@@ -75,7 +75,8 @@ typedef struct _CubeDisplay {
 #define CUBE_SCREEN_OPTION_INACTIVE_OPACITY        15
 #define CUBE_SCREEN_OPTION_TRANSPARENT_MANUAL_ONLY 16
 #define CUBE_SCREEN_OPTION_MULTIOUTPUT_MODE        17
-#define CUBE_SCREEN_OPTION_NUM                     18
+#define CUBE_SCREEN_OPTION_SKYDOME_GALAXY          18
+#define CUBE_SCREEN_OPTION_NUM                     19
 
 typedef enum _PaintOrder {
     BTF = 0,
@@ -178,6 +179,7 @@ typedef struct _CubeScreen {
 
     GLfloat zoom, zoomTarget;
     GLfloat kernelTime;
+    GLfloat galaxyTime;
 
     int     audioPid;
     int     audioFd;
@@ -186,6 +188,9 @@ typedef struct _CubeScreen {
     GLfloat audioTreble;
     GLfloat audioPreviousSample;
     GLfloat audioLowpass;
+    GLfloat audioBeat;
+    GLfloat audioBeatAverage;
+    GLfloat audioBeatCooldown;
 
     GLfloat  *vertices;
     int      nVertices;

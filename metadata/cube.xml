@@ -1570,6 +1570,11 @@
             <long xml:lang="bn-IN">&#x998;&#x9A8;&#x995; &#x998;&#x9CB;&#x9B0;&#x9BE;&#x9A8;&#x9CB;&#x9B0; &#x9B8;&#x9AE;&#x9DF; &#x9B8;&#x9CD;&#x995;&#x9BE;&#x987;&#x9A1;&#x9CB;&#x9AE; &#x985;&#x9CD;&#x9AF;&#x9BE;&#x9A8;&#x9BF;&#x9AE;&#x9C7;&#x99F; &#x995;&#x9B0;&#x9BE;</long>
             <default>false</default>
           </option>
+          <option name="skydome_galaxy" type="bool">
+            <short>Procedural Galaxy</short>
+            <long>Render an animated procedural galaxy instead of the skydome image</long>
+            <default>false</default>
+          </option>
           <option name="skydome_gradient_start_color" type="color">
             <short>Skydome Gradient Start Color</short>
             <short xml:lang="zh-Hant-TW">&#x5929;&#x7A7A;&#x9802;&#x6F38;&#x5C64;&#x958B;&#x59CB;&#x8272;&#x5F69;</short>

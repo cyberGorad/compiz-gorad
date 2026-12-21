@@ -670,6 +670,13 @@ cubeSetScreenOption (CompPlugin      *plugin,
 	    return TRUE;
 	}
 	break;
+    case CUBE_SCREEN_OPTION_SKYDOME_GALAXY:
+	if (compSetBoolOption (o, value))
+	{
+	    damageScreen (screen);
+	    return TRUE;
+	}
+	break;
     case CUBE_SCREEN_OPTION_SKYDOME_GRAD_START:
 	if (compSetColorOption (o, value))
 	{
@@ -825,6 +832,9 @@ cubeUpdateAudio (CubeScreen *cs)
     float level = 0.0f;
     float bass = 0.0f;
     float treble = 0.0f;
+    float energy;
+    float onset;
+    float baseline;
 
     if (cs->audioFd < 0)
 	return;
@@ -850,6 +860,32 @@ cubeUpdateAudio (CubeScreen *cs)
     level /= count;
     bass /= count;
     treble /= count;
+
+    /* Detect an onset against a slowly adapting noise floor.  This is more
+     * useful for a visualizer than the smoothed volume alone: a beat is the
+     * sudden rise, not just a permanently loud song. */
+    energy = level * 0.65f + bass * 0.35f;
+    baseline = cs->audioBeatAverage;
+    if (baseline < 0.0001f)
+	baseline = energy;
+
+    onset = energy - baseline;
+    cs->audioBeatAverage += (energy - cs->audioBeatAverage) *
+	(energy > cs->audioBeatAverage ? 0.035f : 0.010f);
+
+    if (cs->audioBeatCooldown <= 0.0f &&
+	energy > 0.008f &&
+	energy > baseline * 1.18f &&
+	onset > MAX (0.003f, baseline * 0.20f))
+    {
+	float strength = 0.20f + onset * 12.0f;
+
+	if (energy > baseline * 1.45f)
+	    strength += 0.25f;
+
+	cs->audioBeat = MAX (cs->audioBeat, MIN (1.0f, strength));
+	cs->audioBeatCooldown = 0.12f;
+    }
 
     /* Attack quickly on a beat, then decay smoothly when the sound drops. */
     cs->audioLevel = level > cs->audioLevel ?
@@ -914,6 +950,19 @@ cubePreparePaintScreen (CompScreen *s,
     cs->kernelTime += msSinceLastPaint *
 	(0.004f + MIN (1.0f, cs->audioLevel * 8.0f) * 0.006f);
 
+    /* Keep the galaxy on its own slow, continuous clock.  kernelTime is
+     * intentionally reset every few seconds for the animated kernel, so it
+     * cannot be used for a slow rotation without a visible jump. */
+    if (cubeIsActive (s))
+	cs->galaxyTime += msSinceLastPaint * 0.0001f;
+
+    if (cs->audioBeatCooldown > 0.0f)
+	cs->audioBeatCooldown -= msSinceLastPaint * 0.001f;
+
+    cs->audioBeat *= expf (-msSinceLastPaint * 0.006f);
+    if (cs->audioBeat < 0.001f)
+	cs->audioBeat = 0.0f;
+
     /* Redraw the animated kernel only while the cube is visible.  Keeping
      * this damage request active while the cube is folded causes Compiz to
      * repaint the whole screen continuously and can saturate one CPU core. */
@@ -922,6 +971,9 @@ cubePreparePaintScreen (CompScreen *s,
 
     if (cs->kernelTime > 2.0f * M_PI)
 	cs->kernelTime = fmodf (cs->kernelTime, 2.0f * M_PI);
+
+    if (cs->galaxyTime > 2.0f * M_PI)
+	cs->galaxyTime = fmodf (cs->galaxyTime, 2.0f * M_PI);
 
     if (fabs (cs->zoom - cs->zoomTarget) > 0.001f)
 	cs->zoom += (cs->zoomTarget - cs->zoom) * 0.18f;
@@ -1297,6 +1349,298 @@ cubeGetRotation (CompScreen *s,
     *progress = 0.0f;
 }
 
+static float
+cubeGalaxyRandom (unsigned int *seed)
+{
+    *seed = (*seed * 1664525u) + 1013904223u;
+    return (float) (*seed & 0x00ffffff) / 16777215.0f;
+}
+
+static void
+cubeGalaxyDrawSolarSystems (CompScreen *s,
+			    float	     pointScale)
+{
+    CUBE_SCREEN (s);
+
+    const int systems = 6;
+    unsigned int seed;
+    int i, pass;
+
+    /* Each system is deliberately deterministic.  The three passes make a
+     * soft halo around the star without using a texture. */
+    for (pass = 0; pass < 3; pass++)
+    {
+	seed = 0x91a7e31du;
+
+	if (pass == 0)
+	    glPointSize (11.0f * pointScale);
+	else if (pass == 1)
+	    glPointSize (5.5f * pointScale);
+	else
+	    glPointSize (2.8f * pointScale);
+
+	glBegin (GL_POINTS);
+	for (i = 0; i < systems; i++)
+	{
+	    float longitude = cubeGalaxyRandom (&seed) * 2.0f * M_PI;
+	    float latitude = (cubeGalaxyRandom (&seed) - 0.5f) * 1.1f;
+	    float distance = 0.52f + cubeGalaxyRandom (&seed) * 0.43f;
+	    float temperature = cubeGalaxyRandom (&seed);
+	    float xy = cosf (latitude) * distance;
+	    float x = xy * cosf (longitude);
+	    float y = sinf (latitude) * distance;
+	    float z = xy * sinf (longitude);
+	    float red, green, blue, alpha;
+
+	    if (temperature < 0.22f)
+	    {
+		red = 0.45f;
+		green = 0.68f;
+		blue = 1.0f;
+	    }
+	    else if (temperature > 0.88f)
+	    {
+		red = 1.0f;
+		green = 0.48f;
+		blue = 0.16f;
+	    }
+	    else
+	    {
+		red = 1.0f;
+		green = 0.88f;
+		blue = 0.62f;
+	    }
+
+	    if (pass == 0)
+		alpha = 0.035f;
+	    else if (pass == 1)
+		alpha = 0.16f;
+	    else
+		alpha = 0.95f;
+
+	    glColor4f (red, green, blue, alpha);
+	    glVertex3f (x, y, z);
+	}
+	glEnd ();
+    }
+
+    /* Three small planets orbit each sun.  Their integer phase multipliers
+     * make the orbits loop cleanly when galaxyTime wraps around. */
+    seed = 0x91a7e31du;
+    glPointSize (2.0f * pointScale);
+    glBegin (GL_POINTS);
+    for (i = 0; i < systems; i++)
+    {
+	float longitude = cubeGalaxyRandom (&seed) * 2.0f * M_PI;
+	float latitude = (cubeGalaxyRandom (&seed) - 0.5f) * 1.1f;
+	float distance = 0.52f + cubeGalaxyRandom (&seed) * 0.43f;
+	float temperature = cubeGalaxyRandom (&seed);
+	float xy = cosf (latitude) * distance;
+	float sx = xy * cosf (longitude);
+	float sy = sinf (latitude) * distance;
+	float sz = xy * sinf (longitude);
+	int planet;
+
+	(void) temperature;
+	for (planet = 0; planet < 3; planet++)
+	{
+	    float orbit = 0.018f + planet * 0.014f +
+		cubeGalaxyRandom (&seed) * 0.008f;
+	    float phase = cs->galaxyTime * (planet + 2) +
+		(float) i * 1.7f + (float) planet * 2.1f;
+	    float tilt = 0.35f + cubeGalaxyRandom (&seed) * 0.45f;
+	    float px = sx + cosf (phase) * orbit;
+	    float py = sy + sinf (phase) * orbit * tilt;
+	    float pz = sz + sinf (phase) * orbit;
+
+	    if (planet == 0)
+		glColor4f (0.78f, 0.36f, 0.12f, 0.9f);
+	    else if (planet == 1)
+		glColor4f (0.16f, 0.48f, 1.0f, 1.0f);
+	    else
+		glColor4f (0.82f, 0.72f, 0.42f, 0.85f);
+
+	    glVertex3f (px, py, pz);
+
+	    if (planet == 1)
+	    {
+		float moonPhase = phase * 2.0f + 0.8f;
+		float moonOrbit = orbit * 1.7f;
+
+		glColor4f (0.72f, 0.74f, 0.78f, 0.75f);
+		glVertex3f (px + cosf (moonPhase) * moonOrbit,
+			    py + sinf (moonPhase) * moonOrbit * 0.4f,
+			    pz + sinf (moonPhase) * moonOrbit);
+	    }
+	}
+    }
+    glEnd ();
+}
+
+static void
+cubePaintGalaxy (CompScreen *s,
+		 float	      xRotate,
+		 float	      vRotate)
+{
+    CUBE_SCREEN (s);
+
+    const int backgroundStars = 260;
+    const int dustCloudStars = 620;
+    const int galaxyStars = 1100;
+    const int galaxyArms = 4;
+    const float radius = 1.12f;
+    const float particleScale = MIN (4.0f,
+				     MAX (0.35f, 1.0f + cs->zoom * 0.45f));
+    /* galaxyTime is a slow 0..2*PI loop: one calm 360 degree revolution
+     * takes about one minute. */
+    const float galaxyRotation = cs->galaxyTime * (180.0f / M_PI);
+    unsigned int seed;
+    int i;
+
+    screenLighting (s, FALSE);
+
+    glPushAttrib (GL_ENABLE_BIT | GL_POINT_BIT | GL_COLOR_BUFFER_BIT |
+		  GL_DEPTH_BUFFER_BIT);
+    glPushMatrix ();
+
+    /* The fixed seed keeps the sky perfectly stable.  Only the galaxy disk
+     * below moves, so the scene has the parallax of a real night sky. */
+    /* Use the same camera movement as the cube faces.  Otherwise zooming
+     * would enlarge the windows while leaving the galaxy behind. */
+    glTranslatef (0.0f, 0.0f, cs->zoom);
+    glRotatef (90.0f + vRotate / 5.0f, 1.0f, 0.0f, 0.0f);
+    glRotatef (xRotate, 0.0f, 0.0f, -1.0f);
+
+    glDisable (GL_TEXTURE_2D);
+    glDisable (GL_LIGHTING);
+    glDisable (GL_CULL_FACE);
+    glEnable (GL_BLEND);
+    glEnable (GL_POINT_SMOOTH);
+    glBlendFunc (GL_SRC_ALPHA, GL_ONE);
+    glDepthMask (GL_FALSE);
+
+    /* Distant stars scattered across the entire sky. */
+    seed = 0x4f1bbcddu;
+    glPointSize (1.0f * particleScale);
+    glBegin (GL_POINTS);
+    for (i = 0; i < backgroundStars; i++)
+    {
+	float z = cubeGalaxyRandom (&seed) * 2.0f - 1.0f;
+	float angle = cubeGalaxyRandom (&seed) * 2.0f * M_PI;
+	float xy = sqrtf (MAX (0.0f, 1.0f - z * z));
+	float brightness = 0.25f + cubeGalaxyRandom (&seed) * 0.75f;
+	float temperature = cubeGalaxyRandom (&seed);
+	float red = temperature < 0.15f ? 0.55f : 0.75f;
+	float green = temperature > 0.88f ? 0.58f : 0.78f;
+	float blue = temperature > 0.88f ? 0.42f : 1.0f;
+
+	glColor4f (red * brightness, green * brightness,
+		   blue * brightness, 0.35f + 0.45f * brightness);
+	glVertex3f (radius * xy * cosf (angle),
+		    radius * z,
+		    radius * xy * sinf (angle));
+    }
+    glEnd ();
+
+    /* The Milky Way disk and all of its local systems rotate together. */
+    glPushMatrix ();
+    glRotatef (galaxyRotation, 0.0f, 1.0f, 0.0f);
+
+    /* Faint blue and violet dust gives the spiral arms their cloudy depth. */
+    seed = 0x72c4b91fu;
+    glPointSize (2.6f * particleScale);
+    glBegin (GL_POINTS);
+    for (i = 0; i < dustCloudStars; i++)
+    {
+	float arm = (float) (i % galaxyArms);
+	float distance = sqrtf (cubeGalaxyRandom (&seed));
+	float angle = arm * 2.0f * M_PI / galaxyArms + distance * 5.2f;
+	float spread = (cubeGalaxyRandom (&seed) - 0.5f) *
+	    (0.12f + distance * 0.32f);
+	float radial = 0.08f + distance * 0.94f;
+	float x = cosf (angle + spread) * radial;
+	float z = sinf (angle + spread) * radial;
+	float y = (cubeGalaxyRandom (&seed) - 0.5f) *
+	    (0.055f + distance * 0.20f);
+	float cloud = cubeGalaxyRandom (&seed);
+
+	glColor4f (0.025f + cloud * 0.04f,
+		   0.06f + cloud * 0.08f,
+		   0.18f + cloud * 0.18f,
+		   0.018f + cloud * 0.045f);
+	glVertex3f (x, y, z);
+    }
+    glEnd ();
+
+    /* Thousands of stars form four loose spiral arms.  Their colors follow
+     * stellar temperature: blue-white hot stars, white stars, and a few
+     * orange giants. */
+    seed = 0x1bd35a77u;
+    glPointSize (1.6f * particleScale);
+    glBegin (GL_POINTS);
+    for (i = 0; i < galaxyStars; i++)
+    {
+	float arm = (float) (i % galaxyArms);
+	float distance = sqrtf (cubeGalaxyRandom (&seed));
+	float angle = arm * 2.0f * M_PI / galaxyArms + distance * 5.2f;
+	float spread = (cubeGalaxyRandom (&seed) - 0.5f) *
+	    (0.035f + distance * 0.16f);
+	float radial = 0.12f + distance * 0.82f;
+	float x = cosf (angle + spread) * radial;
+	float z = sinf (angle + spread) * radial;
+	float y = (cubeGalaxyRandom (&seed) - 0.5f) *
+	    (0.018f + distance * 0.10f);
+	float temperature = cubeGalaxyRandom (&seed);
+	float red, green, blue;
+	float opacity = 0.25f + 0.55f * cubeGalaxyRandom (&seed);
+
+	if (temperature < 0.14f)
+	{
+	    red = 0.42f;
+	    green = 0.66f;
+	    blue = 1.0f;
+	}
+	else if (temperature > 0.91f)
+	{
+	    red = 1.0f;
+	    green = 0.52f;
+	    blue = 0.20f;
+	}
+	else
+	{
+	    red = 0.92f;
+	    green = 0.88f;
+	    blue = 0.78f;
+	}
+
+	glColor4f (red, green, blue, opacity);
+	glVertex3f (x, y, z);
+    }
+    glEnd ();
+
+    /* Dense, warm central bulge. */
+    seed = 0x45d2a19bu;
+    glPointSize (2.8f * particleScale);
+    glBegin (GL_POINTS);
+    for (i = 0; i < 180; i++)
+    {
+	float angle = cubeGalaxyRandom (&seed) * 2.0f * M_PI;
+	float distance = sqrtf (cubeGalaxyRandom (&seed)) * 0.22f;
+	float height = (cubeGalaxyRandom (&seed) - 0.5f) * 0.07f;
+
+	glColor4f (1.0f, 0.42f + cubeGalaxyRandom (&seed) * 0.38f,
+		   0.10f, 0.28f + cubeGalaxyRandom (&seed) * 0.52f);
+	glVertex3f (cosf (angle) * distance, height,
+		    sinf (angle) * distance);
+    }
+    glEnd ();
+
+    cubeGalaxyDrawSolarSystems (s, particleScale);
+    glPopMatrix ();
+    glPopMatrix ();
+    glPopAttrib ();
+}
+
 static void
 cubeClearTargetOutput (CompScreen *s,
 		       float	  xRotate,
@@ -1304,7 +1648,18 @@ cubeClearTargetOutput (CompScreen *s,
 {
     CUBE_SCREEN (s);
 
-    if (cs->sky.name)
+    if (cs->opt[CUBE_SCREEN_OPTION_SKYDOME_GALAXY].value.b)
+    {
+	GLfloat clearColor[4];
+
+	glGetFloatv (GL_COLOR_CLEAR_VALUE, clearColor);
+	glClearColor (0.001f, 0.002f, 0.012f, 1.0f);
+	clearTargetOutput (s->display, GL_COLOR_BUFFER_BIT);
+	glClearColor (clearColor[0], clearColor[1], clearColor[2],
+		      clearColor[3]);
+	cubePaintGalaxy (s, xRotate, vRotate);
+    }
+    else if (cs->sky.name)
     {
 	screenLighting (s, FALSE);
 
@@ -1470,7 +1825,8 @@ static void
 cubeDrawKernelPlexus (float time,
                       float audioLevel,
                       float audioBass,
-                      float audioTreble)
+                      float audioTreble,
+                      float audioBeat)
 {
     enum { PLEXUS_NODES = 48 };
     float x[PLEXUS_NODES];
@@ -1484,7 +1840,7 @@ cubeDrawKernelPlexus (float time,
 	float fraction = ((float) i + 0.5f) / PLEXUS_NODES;
 	float latitude = acosf (1.0f - 2.0f * fraction);
 	float longitude = (float) i * 2.399963f + time * 0.28f;
-	float radius = 0.17f + 0.018f *
+	float radius = 0.17f + 0.090f * audioBeat + 0.018f *
 	    sinf (time * 1.5f + (float) i * 0.7f) +
 	    0.010f * audioLevel + 0.008f * audioBass;
 	float horizontal = sinf (latitude) * radius;
@@ -1494,7 +1850,7 @@ cubeDrawKernelPlexus (float time,
 	z[i] = horizontal * sinf (longitude);
     }
 
-    glLineWidth (1.0f + 1.4f * audioTreble);
+	glLineWidth (1.0f + 1.4f * audioTreble + 3.0f * audioBeat);
     glBegin (GL_LINES);
     for (i = 0; i < PLEXUS_NODES; i++)
 	for (j = i + 1; j < PLEXUS_NODES; j++)
@@ -1504,24 +1860,86 @@ cubeDrawKernelPlexus (float time,
 	    float dz = z[i] - z[j];
 	    float distance = dx * dx + dy * dy + dz * dz;
 
-	    if (distance < 0.012f + 0.006f * audioLevel)
+	    if (distance < 0.012f + 0.006f * audioLevel +
+		0.012f * audioBeat)
 	    {
-		float alpha = 0.08f + 0.20f * audioLevel;
-		glColor4f (0.0f, 1.0f, 0.0f, alpha);
+		float alpha = 0.08f + 0.20f * audioLevel +
+		    0.48f * audioBeat;
+		glColor4f (0.0f + 0.20f * audioBeat, 1.0f,
+			   0.10f + 0.80f * audioBeat, MIN (1.0f, alpha));
 		glVertex3f (x[i], y[i], z[i]);
 		glVertex3f (x[j], y[j], z[j]);
 	    }
 	}
     glEnd ();
 
-    glPointSize (2.5f + 3.0f * audioTreble);
+	glPointSize (2.5f + 3.0f * audioTreble + 7.0f * audioBeat);
     glBegin (GL_POINTS);
     for (i = 0; i < PLEXUS_NODES; i++)
     {
-	float alpha = 0.45f + 0.35f * audioBass;
-	glColor4f (0.0f, 1.0f, 0.0f, MIN (1.0f, alpha));
+	float alpha = 0.45f + 0.35f * audioBass + 0.45f * audioBeat;
+	glColor4f (0.0f + 0.20f * audioBeat, 1.0f,
+		   0.10f + 0.80f * audioBeat, MIN (1.0f, alpha));
 	glVertex3f (x[i], y[i], z[i]);
     }
+    glEnd ();
+}
+
+static void
+cubeDrawKernelBeatPulse (float time,
+                         float audioBeat,
+                         float audioBass)
+{
+    int ring, i;
+
+    if (audioBeat <= 0.001f)
+	return;
+
+    /* Expanding rings make the beat readable even when the music has little
+     * treble.  They fade with the same envelope as the detected beat. */
+    for (ring = 0; ring < 3; ring++)
+    {
+	float radius = 0.18f + (float) ring * 0.055f +
+	    audioBeat * (0.07f + (float) ring * 0.085f) +
+	    audioBass * 0.025f;
+	float alpha = audioBeat * (0.42f - (float) ring * 0.09f);
+
+	glLineWidth (1.2f + audioBeat * 2.5f - ring * 0.2f);
+	glColor4f (0.05f, 0.85f + audioBeat * 0.15f,
+		   0.50f + audioBeat * 0.50f, alpha);
+	glBegin (GL_LINE_LOOP);
+	for (i = 0; i < 48; i++)
+	{
+	    float angle = (float) i * 2.0f * M_PI / 48.0f +
+		time * (0.12f + ring * 0.04f);
+
+	    glVertex3f (cosf (angle) * radius,
+			sinf (angle) * radius,
+			sinf (angle * 2.0f + time) * 0.012f);
+	}
+	glEnd ();
+    }
+
+    /* Short radial flashes give the central orb a strong transient impact. */
+    glLineWidth (1.0f + audioBeat * 2.0f);
+    glBegin (GL_LINES);
+    for (i = 0; i < 24; i++)
+    {
+	float angle = (float) i * 2.0f * M_PI / 24.0f - time * 0.18f;
+	float inner = 0.16f + audioBeat * 0.025f;
+	float outer = 0.23f + audioBeat * (0.22f + audioBass * 0.08f);
+
+	glColor4f (0.20f, 1.0f, 0.65f, audioBeat * 0.45f);
+	glVertex3f (cosf (angle) * inner, sinf (angle) * inner, 0.0f);
+	glColor4f (0.70f, 1.0f, 0.90f, audioBeat * 0.08f);
+	glVertex3f (cosf (angle) * outer, sinf (angle) * outer, 0.0f);
+	}
+    glEnd ();
+
+    glPointSize (6.0f + audioBeat * 12.0f);
+    glColor4f (0.45f, 1.0f, 0.82f, audioBeat * 0.42f);
+    glBegin (GL_POINTS);
+    glVertex3f (0.0f, 0.0f, 0.0f);
     glEnd ();
 }
 
@@ -1535,6 +1953,7 @@ cubePaintKernel (CompScreen              *s,
     float audioLevel;
     float audioBass;
     float audioTreble;
+    float audioBeat;
     float kernelScale;
 
     CUBE_SCREEN (s);
@@ -1543,8 +1962,10 @@ cubePaintKernel (CompScreen              *s,
 
 	audioLevel = MIN (1.0f, cs->audioLevel * 8.0f);
 	audioBass = MIN (1.0f, cs->audioBass * 10.0f);
-	/* Keep the idle size and apply only a restrained audio expansion. */
-	kernelScale = 0.35f + 0.45f * audioLevel + 0.25f * audioBass;
+	audioBeat = cs->audioBeat;
+	/* Keep the idle size, then add a clearly visible transient expansion. */
+	kernelScale = 0.35f + 0.45f * audioLevel + 0.25f * audioBass +
+	    0.55f * audioBeat;
 
 	glPushAttrib (GL_ENABLE_BIT | GL_LINE_BIT | GL_POINT_BIT |
 		  GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -1557,13 +1978,15 @@ cubePaintKernel (CompScreen              *s,
     glDisable (GL_CULL_FACE);
     glDepthMask (GL_FALSE);
     glEnable (GL_BLEND);
+    glEnable (GL_POINT_SMOOTH);
     glBlendFunc (GL_SRC_ALPHA, GL_ONE);
 
 	audioTreble = MIN (1.0f, cs->audioTreble * 8.0f);
 
 	/* Green plexus network reacting to the audio signal. */
 	cubeDrawKernelPlexus (cs->kernelTime, audioLevel, audioBass,
-			      audioTreble);
+			      audioTreble, audioBeat);
+	cubeDrawKernelBeatPulse (cs->kernelTime, audioBeat, audioBass);
 
     glPopMatrix ();
     glPopAttrib ();
@@ -2387,6 +2810,7 @@ static const CompMetadataOptionInfo cubeScreenOptionInfo[] = {
     { "skydome", "bool", 0, 0, 0 },
     { "skydome_image", "string", 0, 0, 0 },
     { "skydome_animated", "bool", 0, 0, 0 },
+    { "skydome_galaxy", "bool", 0, 0, 0 },
     { "skydome_gradient_start_color", "color", 0, 0, 0 },
     { "skydome_gradient_end_color", "color", 0, 0, 0 },
     { "acceleration", "float", "<min>1.0</min>", 0, 0 },
@@ -2466,6 +2890,7 @@ cubeInitScreen (CompPlugin *p,
     cs->zoom       = 0.0f;
     cs->zoomTarget = 0.0f;
     cs->kernelTime = 0.0f;
+    cs->galaxyTime = 0.0f;
     cs->audioPid = -1;
     cs->audioFd = -1;
     cs->audioLevel = 0.0f;
@@ -2473,6 +2898,9 @@ cubeInitScreen (CompPlugin *p,
     cs->audioTreble = 0.0f;
     cs->audioPreviousSample = 0.0f;
     cs->audioLowpass = 0.0f;
+    cs->audioBeat = 0.0f;
+    cs->audioBeatAverage = 0.0f;
+    cs->audioBeatCooldown = 0.0f;
 
     cs->paintAllViewports = FALSE;
     cs->fullscreenOutput  = TRUE;

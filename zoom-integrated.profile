@@ -198,9 +198,10 @@ s0_color = #b3b3b300
 s0_scale_image = true
 s0_images = /home/cybergorad/Desktop/screenshot_20260910_081056.png;
 s0_adjust_image = true
-s0_skydome = true
+s0_skydome = false
 s0_skydome_image = /home/cybergorad/Desktop/GORAD_OS/WEB/assets/img/2212.w019.n002.804B.p15.804.jpg
 s0_skydome_animated = true
+s0_skydome_galaxy = true
 s0_skydome_gradient_start_color = #b3b3b300
 s0_skydome_gradient_end_color = #b3b3b300
 s0_active_opacity = 0,000000
@@ -1435,4 +1436,3 @@ s0_text_font_size = 16
 s0_text_placement = 0
 s0_back_color = #00000099
 s0_font_color = #ffffffff
-
